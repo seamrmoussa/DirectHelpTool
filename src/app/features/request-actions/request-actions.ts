@@ -88,6 +88,7 @@ export class RequestActions implements OnInit, OnDestroy {
   readonly isDistributionModalOpen = signal<boolean>(false);
   readonly distributionColumns = signal<EmployeeColumn[]>([]);
   readonly copiedColumnIndex = signal<number | null>(null);
+  readonly copiedAllColumns = signal<boolean>(false);
 
   private readonly countryPriorityOrder: readonly string[] = [
     'united states',
@@ -769,11 +770,11 @@ export class RequestActions implements OnInit, OnDestroy {
     const country = visaNameEn.trim().toLowerCase();
 
     if (country === 'united kingdom' || country === 'uk') {
-      return '#fca5a5'; // أحمر لطلبات بريطانيا دائماً
+      return '#ff0000'; // أحمر لطلبات بريطانيا دائماً
     }
 
     if (country === 'turkey' || country === 'türkiye') {
-      return '#d8b4fe'; // بنفسجي لطلبات تركيا دائماً
+      return '#674ea7'; // بنفسجي لطلبات تركيا دائماً
     }
 
     if (applicantsCount <= 1) return '#ffffff';
@@ -821,6 +822,82 @@ export class RequestActions implements OnInit, OnDestroy {
       document.body.removeChild(textarea);
       this.copiedColumnIndex.set(col.index);
     }
+  }
+
+  async copyAllColumnsToClipboard(): Promise<void> {
+    if (!this.isBrowser) return;
+
+    const cols = this.distributionColumns();
+    if (!cols.length) return;
+
+    const maxRows = Math.max(...cols.map((c) => c.items.length), 0);
+
+    const headerPlain = cols.map((c) => c.name).join('\t');
+    const bodyPlainLines: string[] = [];
+    for (let r = 0; r < maxRows; r++) {
+      const rowCells = cols.map((c) => c.items[r]?.trackNumber ?? '');
+      bodyPlainLines.push(rowCells.join('\t'));
+    }
+    const plainText = [headerPlain, ...bodyPlainLines].join('\n');
+
+    const headerHtml = `<tr>${cols
+      .map(
+        (c) =>
+          `<th style="background-color:#e2e8f0;color:#0f172a;font-weight:bold;border:1px solid #cbd5e1;padding:4px 8px;">${this.escapeHtml(c.name)}</th>`,
+      )
+      .join('')}</tr>`;
+
+    const bodyHtmlRows: string[] = [];
+    for (let r = 0; r < maxRows; r++) {
+      const tds = cols
+        .map((c) => {
+          const item = c.items[r];
+          if (!item) {
+            return `<td style="border:1px solid #e2e8f0;padding:4px 8px;"></td>`;
+          }
+          return `<td bgcolor="${item.bgColor}" style="background-color:${item.bgColor};mso-background-color:${item.bgColor};color:#000000;border:1px solid #cbd5e1;padding:4px 8px;">${this.escapeHtml(item.trackNumber)}</td>`;
+        })
+        .join('');
+      bodyHtmlRows.push(`<tr>${tds}</tr>`);
+    }
+
+    const htmlFragment = `<table><thead>${headerHtml}</thead><tbody>${bodyHtmlRows.join('')}</tbody></table>`;
+
+    try {
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        const clipboardItem = new ClipboardItem({
+          'text/html': new Blob([htmlFragment], { type: 'text/html' }),
+          'text/plain': new Blob([plainText], { type: 'text/plain' }),
+        });
+        await navigator.clipboard.write([clipboardItem]);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(plainText);
+      }
+
+      this.copiedAllColumns.set(true);
+      setTimeout(() => {
+        this.copiedAllColumns.set(false);
+      }, 1500);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = plainText;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      this.copiedAllColumns.set(true);
+      setTimeout(() => {
+        this.copiedAllColumns.set(false);
+      }, 1500);
+    }
+  }
+
+  private escapeHtml(val: string): string {
+    return val
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   closeDistributionModal(): void {

@@ -247,16 +247,30 @@
             </p>
           </div>
 
-          <button
-            type="button"
-            (click)="closeDistributionModal()"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
-          >
-            <i class="fa-solid fa-xmark"></i>
-            <span>Close</span>
-          </button>
-        </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              (click)="copyAllColumnsToClipboard()"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+            >
+              <i
+                class="fa-solid"
+                [class.fa-table]="!copiedAllColumns()"
+                [class.fa-check]="copiedAllColumns()"
+              ></i>
+              <span>{{ copiedAllColumns() ? 'All Copied!' : 'Copy All Columns' }}</span>
+            </button>
 
+            <button
+              type="button"
+              (click)="closeDistributionModal()"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-200"
+            >
+              <i class="fa-solid fa-xmark"></i>
+              <span>Close</span>
+            </button>
+          </div>
+        </div>
         <div class="overflow-auto p-6">
           <div
             class="grid gap-4"
