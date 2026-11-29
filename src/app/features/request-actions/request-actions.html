@@ -239,7 +239,10 @@
       <div
         class="flex max-h-[90vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
       >
-        <div class="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+        <div
+          class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-4"
+        >
+          <!-- الشمال: العنوان والوصف -->
           <div>
             <h2 class="text-base font-bold text-slate-900">Requests Distribution</h2>
             <p class="text-xs text-slate-500">
@@ -247,6 +250,15 @@
             </p>
           </div>
 
+          <!-- النص: إجمالي عدد الطلبات -->
+          <div
+            class="flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-4 py-2 text-xs font-bold text-violet-800"
+          >
+            <i class="fa-solid fa-layer-group text-violet-600"></i>
+            <span>Total Orders: {{ totalDistributedOrders() }}</span>
+          </div>
+
+          <!-- اليمين: زر نسخ الجميع وزر القفل -->
           <div class="flex items-center gap-2">
             <button
               type="button"

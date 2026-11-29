@@ -1,4 +1,4 @@
-import { Component, OnDestroy, OnInit, PLATFORM_ID, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, PLATFORM_ID, computed, inject, signal } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { ApiCalling } from '../../api-calling';
@@ -89,6 +89,9 @@ export class RequestActions implements OnInit, OnDestroy {
   readonly distributionColumns = signal<EmployeeColumn[]>([]);
   readonly copiedColumnIndex = signal<number | null>(null);
   readonly copiedAllColumns = signal<boolean>(false);
+  readonly totalDistributedOrders = computed(() =>
+    this.distributionColumns().reduce((sum, col) => sum + col.items.length, 0),
+  );
 
   private readonly countryPriorityOrder: readonly string[] = [
     'united states',
