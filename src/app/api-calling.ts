@@ -8,12 +8,17 @@ import { Observable } from 'rxjs';
 export class ApiCalling {
   private readonly http = inject(HttpClient);
 
-  getAllReq(token: string, fromDate = '2026-11-30', toDate = '2026-11-30'): Observable<object> {
+  getAllReq(
+    token: string,
+    fromDate = '2026-11-30',
+    toDate = '2026-11-30',
+    page = 1,
+  ): Observable<object> {
     const headers = new HttpHeaders({
       Authorization: `Bearer ${token}`,
     });
     const params = new HttpParams()
-      .set('page', '1')
+      .set('page', String(page))
       .set('per_page', '250')
       .set('queue', 'doc-check-upcoming')
       .set('appointment_from', fromDate)
