@@ -56,6 +56,8 @@ export class RequestActions implements OnInit, OnDestroy {
 
   private readonly extensionId = 'jmmhkombpbjgkokbdkbgkcjifohagene';
   private isAutoSyncing = false;
+  private lastAutoSyncAt = 0;
+  private loadedRangeKey = '';
 
   private currentBuildVersion: string | null = null;
   private isReloadingForNewBuild = false;
@@ -114,7 +116,9 @@ export class RequestActions implements OnInit, OnDestroy {
     'the netherlands',
     'netherlands',
     'turkey',
+    'türkiye',
     'united kingdom',
+    'uk',
     'ireland',
     'canada',
   ];
@@ -143,11 +147,12 @@ export class RequestActions implements OnInit, OnDestroy {
       window.addEventListener('message', this.messageHandler);
       document.addEventListener('visibilitychange', this.visibilityHandler);
       this.startBuildVersionWatcher();
+
       this.fetchTokenFromExtension((ok) => {
         if (ok) {
           this.sendGetRequest();
         }
-      });
+      }, false);
     }
   }
 
@@ -224,7 +229,9 @@ export class RequestActions implements OnInit, OnDestroy {
   }
 
   private autoRefreshTokenAndRequests(): void {
+    const now = Date.now();
     if (
+      now - this.lastAutoSyncAt < 30_000 ||
       this.isAutoSyncing ||
       this.isFetchingToken() ||
       this.isRunningBatch() ||
@@ -233,6 +240,7 @@ export class RequestActions implements OnInit, OnDestroy {
       return;
     }
 
+    this.lastAutoSyncAt = now;
     this.isAutoSyncing = true;
 
     this.fetchTokenFromExtension((ok) => {
@@ -240,10 +248,10 @@ export class RequestActions implements OnInit, OnDestroy {
         this.sendGetRequest();
       }
       this.isAutoSyncing = false;
-    });
+    }, false);
   }
 
-  fetchTokenFromExtension(onDone?: (success: boolean) => void): void {
+  fetchTokenFromExtension(onDone?: (success: boolean) => void, forceSearchClick = true): void {
     if (!this.isBrowser || this.isFetchingToken()) {
       onDone?.(false);
       return;
@@ -275,14 +283,24 @@ export class RequestActions implements OnInit, OnDestroy {
     this.isError.set(false);
     this.statusMessage.set('Fetching permission token...');
 
+    const messagePayload = forceSearchClick
+      ? {
+          type: 'RUN_FULL_FLOW',
+          sourcePattern: 'https://visa-admin.directksa.com/*',
+          targetPattern: `${window.location.origin}/*`,
+        }
+      : { type: 'GET_TOKEN' };
+
     chromeApi.runtime.sendMessage(
       this.extensionId,
-      {
-        type: 'RUN_FULL_FLOW',
-        sourcePattern: 'https://visa-admin.directksa.com/*',
-        targetPattern: `${window.location.origin}/*`,
-      },
+      messagePayload,
       (res: ExtensionFlowResponse) => {
+        if (!forceSearchClick && (!res?.ok || !res.token)) {
+          this.isFetchingToken.set(false);
+          this.fetchTokenFromExtension(onDone, true);
+          return;
+        }
+
         this.isFetchingToken.set(false);
 
         if (chromeApi.runtime?.lastError) {
@@ -330,12 +348,19 @@ export class RequestActions implements OnInit, OnDestroy {
     this.apiCall.getAllReq(cleanToken, from, to).subscribe({
       next: (res) => {
         this.apiResult.set(res);
+        this.loadedRangeKey = `${from}_${to}`;
         this.isError.set(false);
         this.statusMessage.set('Request completed successfully.');
       },
       error: (err) => {
         this.isError.set(true);
-        this.statusMessage.set(err?.message || 'API request failed.');
+        if (err?.status === 429) {
+          this.statusMessage.set(
+            'Rate limit (429): السيرفر طلب تهدئة الطلبات، انتظر بضع ثوانٍ ثم أعد المحاولة.',
+          );
+        } else {
+          this.statusMessage.set(err?.message || 'API request failed.');
+        }
       },
     });
   }
@@ -601,6 +626,13 @@ export class RequestActions implements OnInit, OnDestroy {
     this.toDate.set(to);
 
     const empCount = Math.max(1, Math.floor(this.employeeCount() || 1));
+    const rangeKey = `${from}_${to}`;
+
+    const existingRes = this.apiResult();
+    if (existingRes && this.loadedRangeKey === rangeKey) {
+      this.processAndOpenDistribution(existingRes, empCount);
+      return;
+    }
 
     this.isDistributing.set(true);
     this.isError.set(false);
@@ -610,157 +642,155 @@ export class RequestActions implements OnInit, OnDestroy {
       next: (res) => {
         this.isDistributing.set(false);
         this.apiResult.set(res);
-
-        const rawItems =
-          (
-            res as {
-              data?: {
-                data?: Array<{
-                  track_number?: string;
-                  applicants_count?: number;
-                  visa?: { name_en?: string };
-                  country?: { name_en?: string };
-                }>;
-              };
-            }
-          )?.data?.data ?? [];
-
-        // 1. تجهيز الطلبات
-        const orders = rawItems
-          .map((item, idx) => {
-            const trackNumber = String(item.track_number ?? '').trim();
-            const visaNameEn = String(item.visa?.name_en ?? item.country?.name_en ?? '').trim();
-            const applicantsCount = Math.max(1, Number(item.applicants_count ?? 1) || 1);
-            return {
-              trackNumber,
-              visaNameEn,
-              countryKey: visaNameEn.toLowerCase(),
-              applicantsCount,
-              bgColor: this.getOrderBgColor(visaNameEn, applicantsCount),
-              priority: this.getCountryPriority(visaNameEn),
-              originalIndex: idx,
-            };
-          })
-          .filter((x) => Boolean(x.trackNumber));
-
-        const totalOrders = orders.length;
-        const totalApplicants = orders.reduce((sum, item) => sum + item.applicantsCount, 0);
-
-        // حساب عدد الطلبات المستهدف لكل موظف (الفائض يُطرح من آخر شخص ثم الذي قبله)
-        // مثال: 10 طلبات على 4 => [3, 3, 2, 2] | 4 طلبات على 4 => [1, 1, 1, 1]
-        const baseOrdersPerEmp = Math.floor(totalOrders / empCount);
-        const ordersRemainder = totalOrders % empCount;
-        const targetOrdersPerEmp = Array.from(
-          { length: empCount },
-          (_, i) => baseOrdersPerEmp + (i < ordersRemainder ? 1 : 0),
-        );
-
-        // حساب الحد الأقصى العادل لكل دولة لكل موظف حتى لا تتكدس دولة واحدة عند شخص واحد
-        const countryTotals = new Map<string, number>();
-        for (const o of orders) {
-          countryTotals.set(o.countryKey, (countryTotals.get(o.countryKey) ?? 0) + 1);
-        }
-        const maxPerCountryForEmp = new Map<string, number>();
-        for (const [cKey, count] of countryTotals.entries()) {
-          maxPerCountryForEmp.set(cKey, Math.ceil(count / empCount));
-        }
-
-        // 2. ترتيب الطلبات تنازلياً حسب عدد الأفراد (من 5+ إلى 1)، ثم حسب أولوية الدولة (من أمريكا لكندا)
-        // هذا يضمن أن Employee 1 يأخذ دائماً أكبر الطلبات في كل جولة، يليه Employee 2، ثم 3، ثم 4
-        const sortedOrders = [...orders].sort((a, b) => {
-          if (b.applicantsCount !== a.applicantsCount) {
-            return b.applicantsCount - a.applicantsCount;
-          }
-          if (a.priority !== b.priority) {
-            return a.priority - b.priority;
-          }
-          return a.originalIndex - b.originalIndex;
-        });
-
-        const columns: EmployeeColumn[] = Array.from({ length: empCount }, (_, i) => ({
-          index: i,
-          name: `Employee ${i + 1}`,
-          items: [],
-          totalApplicants: 0,
-          targetApplicants: 0,
-        }));
-
-        const empCountryCounts = Array.from({ length: empCount }, () => new Map<string, number>());
-
-        // 3. التوزيع الدوّار من الأول للأخير (0 -> 1 -> 2 -> ... -> empCount - 1)
-        let cursor = 0;
-
-        for (const order of sortedOrders) {
-          let chosenIdx = -1;
-          const countryCap = maxPerCountryForEmp.get(order.countryKey) ?? 1;
-
-          // المحاولة الأولى: شخص لم يكتمل نصيبه من الطلبات ولم يتجاوز حصته في هذه الدولة
-          for (let offset = 0; offset < empCount; offset++) {
-            const idx = (cursor + offset) % empCount;
-            const currentCountryCount = empCountryCounts[idx].get(order.countryKey) ?? 0;
-            if (
-              columns[idx].items.length < targetOrdersPerEmp[idx] &&
-              currentCountryCount < countryCap
-            ) {
-              chosenIdx = idx;
-              break;
-            }
-          }
-
-          // المحاولة الثانية: شخص لم يكتمل نصيبه من الطلبات بغض النظر عن الدولة
-          if (chosenIdx === -1) {
-            for (let offset = 0; offset < empCount; offset++) {
-              const idx = (cursor + offset) % empCount;
-              if (columns[idx].items.length < targetOrdersPerEmp[idx]) {
-                chosenIdx = idx;
-                break;
-              }
-            }
-          }
-
-          // Fallback أمان
-          if (chosenIdx === -1) {
-            chosenIdx = cursor % empCount;
-          }
-
-          columns[chosenIdx].items.push({
-            trackNumber: order.trackNumber,
-            visaNameEn: order.visaNameEn,
-            applicantsCount: order.applicantsCount,
-            bgColor: order.bgColor,
-          });
-          columns[chosenIdx].totalApplicants += order.applicantsCount;
-          empCountryCounts[chosenIdx].set(
-            order.countryKey,
-            (empCountryCounts[chosenIdx].get(order.countryKey) ?? 0) + 1,
-          );
-
-          cursor = (chosenIdx + 1) % empCount;
-        }
-
-        // 4. ترتيب الطلبات داخل كل عمود حسب أولوية الدولة (من أمريكا لكندا) ثم عدد الأفراد
-        for (const col of columns) {
-          col.items.sort((a, b) => {
-            const pDiff =
-              this.getCountryPriority(a.visaNameEn) - this.getCountryPriority(b.visaNameEn);
-            if (pDiff !== 0) return pDiff;
-            return b.applicantsCount - a.applicantsCount;
-          });
-        }
-
-        this.distributionColumns.set(columns);
-        this.isDistributionModalOpen.set(true);
-        this.isError.set(false);
-        this.statusMessage.set(
-          `Distributed ${totalOrders} order(s) (${totalApplicants} applicants) across ${empCount} employee(s).`,
-        );
+        this.loadedRangeKey = rangeKey;
+        this.processAndOpenDistribution(res, empCount);
       },
       error: (err) => {
         this.isDistributing.set(false);
         this.isError.set(true);
-        this.statusMessage.set(err?.message || 'Failed to fetch requests for distribution.');
+        if (err?.status === 429) {
+          this.statusMessage.set(
+            'Rate limit (429): السيرفر طلب تهدئة الطلبات، انتظر بضع ثوانٍ ثم أعد التوزيع.',
+          );
+        } else {
+          this.statusMessage.set(err?.message || 'Failed to fetch requests for distribution.');
+        }
       },
     });
+  }
+
+  private processAndOpenDistribution(res: unknown, empCount: number): void {
+    const rawItems =
+      (
+        res as {
+          data?: {
+            data?: Array<{
+              track_number?: string;
+              applicants_count?: number;
+              visa?: { name_en?: string };
+              country?: { name_en?: string };
+            }>;
+          };
+        }
+      )?.data?.data ?? [];
+
+    const orders = rawItems
+      .map((item, idx) => {
+        const trackNumber = String(item.track_number ?? '').trim();
+        const visaNameEn = String(item.visa?.name_en ?? item.country?.name_en ?? '').trim();
+        const applicantsCount = Math.max(1, Number(item.applicants_count ?? 1) || 1);
+        return {
+          trackNumber,
+          visaNameEn,
+          countryKey: visaNameEn.toLowerCase(),
+          applicantsCount,
+          bgColor: this.getOrderBgColor(visaNameEn, applicantsCount),
+          priority: this.getCountryPriority(visaNameEn),
+          originalIndex: idx,
+        };
+      })
+      .filter((x) => Boolean(x.trackNumber));
+
+    const totalOrders = orders.length;
+    const totalApplicants = orders.reduce((sum, item) => sum + item.applicantsCount, 0);
+
+    const baseOrdersPerEmp = Math.floor(totalOrders / empCount);
+    const ordersRemainder = totalOrders % empCount;
+    const targetOrdersPerEmp = Array.from(
+      { length: empCount },
+      (_, i) => baseOrdersPerEmp + (i < ordersRemainder ? 1 : 0),
+    );
+
+    const countryTotals = new Map<string, number>();
+    for (const o of orders) {
+      countryTotals.set(o.countryKey, (countryTotals.get(o.countryKey) ?? 0) + 1);
+    }
+    const maxPerCountryForEmp = new Map<string, number>();
+    for (const [cKey, count] of countryTotals.entries()) {
+      maxPerCountryForEmp.set(cKey, Math.ceil(count / empCount));
+    }
+
+    const sortedOrders = [...orders].sort((a, b) => {
+      if (b.applicantsCount !== a.applicantsCount) {
+        return b.applicantsCount - a.applicantsCount;
+      }
+      if (a.priority !== b.priority) {
+        return a.priority - b.priority;
+      }
+      return a.originalIndex - b.originalIndex;
+    });
+
+    const columns: EmployeeColumn[] = Array.from({ length: empCount }, (_, i) => ({
+      index: i,
+      name: `Employee ${i + 1}`,
+      items: [],
+      totalApplicants: 0,
+      targetApplicants: 0,
+    }));
+
+    const empCountryCounts = Array.from({ length: empCount }, () => new Map<string, number>());
+
+    let cursor = 0;
+
+    for (const order of sortedOrders) {
+      let chosenIdx = -1;
+      const countryCap = maxPerCountryForEmp.get(order.countryKey) ?? 1;
+
+      for (let offset = 0; offset < empCount; offset++) {
+        const idx = (cursor + offset) % empCount;
+        const currentCountryCount = empCountryCounts[idx].get(order.countryKey) ?? 0;
+        if (
+          columns[idx].items.length < targetOrdersPerEmp[idx] &&
+          currentCountryCount < countryCap
+        ) {
+          chosenIdx = idx;
+          break;
+        }
+      }
+
+      if (chosenIdx === -1) {
+        for (let offset = 0; offset < empCount; offset++) {
+          const idx = (cursor + offset) % empCount;
+          if (columns[idx].items.length < targetOrdersPerEmp[idx]) {
+            chosenIdx = idx;
+            break;
+          }
+        }
+      }
+
+      if (chosenIdx === -1) {
+        chosenIdx = cursor % empCount;
+      }
+
+      columns[chosenIdx].items.push({
+        trackNumber: order.trackNumber,
+        visaNameEn: order.visaNameEn,
+        applicantsCount: order.applicantsCount,
+        bgColor: order.bgColor,
+      });
+      columns[chosenIdx].totalApplicants += order.applicantsCount;
+      empCountryCounts[chosenIdx].set(
+        order.countryKey,
+        (empCountryCounts[chosenIdx].get(order.countryKey) ?? 0) + 1,
+      );
+
+      cursor = (chosenIdx + 1) % empCount;
+    }
+
+    for (const col of columns) {
+      col.items.sort((a, b) => {
+        const pDiff = this.getCountryPriority(a.visaNameEn) - this.getCountryPriority(b.visaNameEn);
+        if (pDiff !== 0) return pDiff;
+        return b.applicantsCount - a.applicantsCount;
+      });
+    }
+
+    this.distributionColumns.set(columns);
+    this.isDistributionModalOpen.set(true);
+    this.isError.set(false);
+    this.statusMessage.set(
+      `Distributed ${totalOrders} order(s) (${totalApplicants} applicants) across ${empCount} employee(s).`,
+    );
   }
 
   private getCountryPriority(visaNameEn: string): number {
@@ -773,11 +803,11 @@ export class RequestActions implements OnInit, OnDestroy {
     const country = visaNameEn.trim().toLowerCase();
 
     if (country === 'united kingdom' || country === 'uk') {
-      return '#ff0000'; // أحمر لطلبات بريطانيا دائماً
+      return '#ff0000';
     }
 
     if (country === 'turkey' || country === 'türkiye') {
-      return '#674ea7'; // بنفسجي لطلبات تركيا دائماً
+      return '#674ea7';
     }
 
     if (applicantsCount <= 1) return '#ffffff';
