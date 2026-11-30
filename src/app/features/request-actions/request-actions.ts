@@ -3,6 +3,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { ApiCalling } from '../../api-calling';
 import {
+  Observable,
   Subscription,
   catchError,
   concatMap,
@@ -229,18 +230,17 @@ export class RequestActions implements OnInit, OnDestroy {
   }
 
   private autoRefreshTokenAndRequests(): void {
-    const now = Date.now();
     if (
-      now - this.lastAutoSyncAt < 30_000 ||
       this.isAutoSyncing ||
       this.isFetchingToken() ||
       this.isRunningBatch() ||
-      this.isRunningSingleOrder()
+      this.isRunningSingleOrder() ||
+      this.isDistributing()
     ) {
       return;
     }
 
-    this.lastAutoSyncAt = now;
+    this.lastAutoSyncAt = Date.now();
     this.isAutoSyncing = true;
 
     this.fetchTokenFromExtension((ok) => {
@@ -327,6 +327,108 @@ export class RequestActions implements OnInit, OnDestroy {
     );
   }
 
+  private fetchAllPagesRequests(
+    cleanToken: string,
+    from: string,
+    to: string,
+    page = 1,
+    accumulatedItems: unknown[] = [],
+    latestMetaHolder: { firstPageRes?: unknown } = {},
+  ): Observable<unknown> {
+    return (
+      this.apiCall as unknown as {
+        getAllReq: (
+          token: string,
+          fromDate: string,
+          toDate: string,
+          page?: number,
+        ) => Observable<unknown>;
+      }
+    )
+      .getAllReq(cleanToken, from, to, page)
+      .pipe(
+        switchMap((res) => {
+          if (page === 1) {
+            latestMetaHolder.firstPageRes = res;
+          }
+
+          const typedRes = res as {
+            data?: {
+              data?: unknown[];
+              current_page?: number;
+              last_page?: number;
+              total?: number;
+              per_page?: number;
+              next_page_url?: string | null;
+              meta?: {
+                current_page?: number;
+                last_page?: number;
+                total?: number;
+                per_page?: number;
+              };
+            };
+            meta?: {
+              current_page?: number;
+              last_page?: number;
+              total?: number;
+              per_page?: number;
+            };
+          };
+
+          const pageData = typedRes?.data;
+          const paginationMeta = pageData?.meta ?? typedRes?.meta ?? pageData;
+          const items = Array.isArray(pageData?.data) ? pageData.data : [];
+          const combined = [...accumulatedItems, ...items];
+
+          const currentPage = Number(paginationMeta?.current_page ?? page) || page;
+          const lastPage = Number(paginationMeta?.last_page ?? 1) || 1;
+          const total = Number(paginationMeta?.total ?? combined.length);
+          const perPage = Number(paginationMeta?.per_page ?? 250) || 250;
+
+          const hasMoreByPage = currentPage < lastPage;
+          const hasMoreByTotal =
+            typeof paginationMeta?.total === 'number' &&
+            combined.length < total &&
+            items.length > 0;
+          const hasMoreByNextUrl = Boolean(pageData?.next_page_url) && items.length > 0;
+          const hasMoreByFullPage =
+            paginationMeta?.last_page == null &&
+            paginationMeta?.total == null &&
+            !pageData?.next_page_url &&
+            items.length >= perPage &&
+            page < 50;
+
+          if (hasMoreByPage || hasMoreByTotal || hasMoreByNextUrl || hasMoreByFullPage) {
+            this.statusMessage.set(
+              `Fetching page ${currentPage + 1}${lastPage > 1 ? ` of ${lastPage}` : ''} (${combined.length} requests loaded so far)...`,
+            );
+            return this.fetchAllPagesRequests(
+              cleanToken,
+              from,
+              to,
+              currentPage + 1,
+              combined,
+              latestMetaHolder,
+            );
+          }
+
+          const baseObj =
+            (latestMetaHolder.firstPageRes as Record<string, unknown>) ??
+            (res as Record<string, unknown>);
+          const baseDataObj = (baseObj['data'] as Record<string, unknown>) ?? {};
+
+          return of({
+            ...baseObj,
+            data: {
+              ...baseDataObj,
+              data: combined,
+              total: combined.length,
+            },
+          });
+        }),
+      );
+  }
+
   sendGetRequest(): void {
     const cleanToken = this.stripBearer(this.token());
 
@@ -345,12 +447,13 @@ export class RequestActions implements OnInit, OnDestroy {
     this.isError.set(false);
     this.statusMessage.set('Sending request...');
 
-    this.apiCall.getAllReq(cleanToken, from, to).subscribe({
+    this.fetchAllPagesRequests(cleanToken, from, to).subscribe({
       next: (res) => {
         this.apiResult.set(res);
         this.loadedRangeKey = `${from}_${to}`;
         this.isError.set(false);
-        this.statusMessage.set('Request completed successfully.');
+        const count = (res as { data?: { data?: unknown[] } })?.data?.data?.length ?? 0;
+        this.statusMessage.set(`Request completed successfully (${count} total request(s)).`);
       },
       error: (err) => {
         this.isError.set(true);
@@ -628,17 +731,11 @@ export class RequestActions implements OnInit, OnDestroy {
     const empCount = Math.max(1, Math.floor(this.employeeCount() || 1));
     const rangeKey = `${from}_${to}`;
 
-    const existingRes = this.apiResult();
-    if (existingRes && this.loadedRangeKey === rangeKey) {
-      this.processAndOpenDistribution(existingRes, empCount);
-      return;
-    }
-
     this.isDistributing.set(true);
     this.isError.set(false);
-    this.statusMessage.set('Fetching requests and distributing...');
+    this.statusMessage.set('Fetching latest requests (all pages) and distributing...');
 
-    this.apiCall.getAllReq(cleanToken, from, to).subscribe({
+    this.fetchAllPagesRequests(cleanToken, from, to).subscribe({
       next: (res) => {
         this.isDistributing.set(false);
         this.apiResult.set(res);
