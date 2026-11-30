@@ -251,6 +251,16 @@ export class RequestActions implements OnInit, OnDestroy {
     }, false);
   }
 
+  private refreshTokenAndRetry(retryAction: () => void): void {
+    this.isError.set(false);
+    this.statusMessage.set('Token expired (401). Refreshing permission automatically...');
+    this.fetchTokenFromExtension((ok) => {
+      if (ok) {
+        retryAction();
+      }
+    }, true);
+  }
+
   fetchTokenFromExtension(onDone?: (success: boolean) => void, forceSearchClick = true): void {
     if (!this.isBrowser || this.isFetchingToken()) {
       onDone?.(false);
@@ -429,7 +439,7 @@ export class RequestActions implements OnInit, OnDestroy {
       );
   }
 
-  sendGetRequest(): void {
+  sendGetRequest(isRetry = false): void {
     const cleanToken = this.stripBearer(this.token());
 
     if (!cleanToken) {
@@ -456,6 +466,11 @@ export class RequestActions implements OnInit, OnDestroy {
         this.statusMessage.set(`Request completed successfully (${count} total request(s)).`);
       },
       error: (err) => {
+        if (err?.status === 401 && !isRetry) {
+          this.refreshTokenAndRetry(() => this.sendGetRequest(true));
+          return;
+        }
+
         this.isError.set(true);
         if (err?.status === 429) {
           this.statusMessage.set(
@@ -713,7 +728,7 @@ export class RequestActions implements OnInit, OnDestroy {
     this.employeeCount.set(Math.floor(val));
   }
 
-  distributeRequestsFromApi(): void {
+  distributeRequestsFromApi(isRetry = false): void {
     if (this.isDistributing()) return;
 
     const cleanToken = this.stripBearer(this.token());
@@ -744,6 +759,12 @@ export class RequestActions implements OnInit, OnDestroy {
       },
       error: (err) => {
         this.isDistributing.set(false);
+
+        if (err?.status === 401 && !isRetry) {
+          this.refreshTokenAndRetry(() => this.distributeRequestsFromApi(true));
+          return;
+        }
+
         this.isError.set(true);
         if (err?.status === 429) {
           this.statusMessage.set(
