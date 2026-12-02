@@ -108,6 +108,7 @@ export class RequestActions implements OnInit, OnDestroy {
     'switzerland',
     'norway',
     'hungary',
+    'Bulgaria',
     'denmark',
     'italy',
     'france',
